@@ -1,0 +1,318 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Mood Match Journal — v8.1 (English, Offline)</title>
+  <style>
+    :root { --bg:#0b1020; --card:#121832; --text:#e6e9f5; --muted:#aab3d3; --accent:#7c9cff; --chip:#1a2142; }
+    * { box-sizing: border-box; }
+    body { background:var(--bg); color:var(--text); font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, "Helvetica Neue", Arial; margin:0; }
+    .container { max-width: 1040px; margin:0 auto; padding:20px; }
+    .card { background:var(--card); border:1px solid #1b2447; border-radius:16px; padding:16px; margin-bottom:16px; box-shadow: 0 8px 28px rgba(0,0,0,.25); }
+    .row { display:flex; gap:12px; align-items:center; }
+    textarea, input[type="text"], input[type="date"], select { background:#0f1530; color:var(--text); border:1px solid #273061; border-radius:12px; padding:10px; }
+    button { background: var(--accent); color:#0b1020; border:none; border-radius:10px; padding:10px 14px; font-weight:700; cursor:pointer; }
+    button:disabled { opacity:.6; cursor:not-allowed; }
+    .pill { padding:2px 8px; border-radius:999px; border:1px solid #2a376f; background:#1a2142; margin-right:6px; }
+    .grid { display:grid; grid-template-columns: 1fr 1fr; gap:16px; }
+    .chip { background: var(--chip); border:1px solid #2a376f; border-radius:999px; padding:6px 10px; display:inline-flex; gap:6px; cursor:pointer; }
+    .messages { height:260px; overflow:auto; background:#0f1530; border:1px solid #273061; border-radius:12px; padding:12px; }
+    .msg { margin-bottom:10px; }
+    .msg .meta { color:var(--muted); font-size:12px; }
+    .muted { color:var(--muted); }
+    @media (max-width: 860px){ .grid { grid-template-columns: 1fr; } .row { flex-direction: column; align-items: stretch; } }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>🫶 Mood Match Journal v8.1 (English)</h1>
+    <p class="muted">Fix: detects sentences like “I'm happy / I’m happy / im happy” and other word variations. Keeps v8 features (positive contexts + Mood Cloud + local chat).</p>
+
+    <section class="card">
+      <div class="row">
+        <textarea id="inputText" placeholder="Type your mood... (e.g., I'm happy / made a friend / ate something delicious / we argued / homework deadline / pet is sick)" style="flex:1; min-height:90px;"></textarea>
+        <div style="display:flex; flex-direction:column; gap:8px;">
+          <label class="muted" style="display:flex; gap:8px; align-items:center;">
+            <input type="checkbox" id="anon" checked disabled /> Anonymous (local only)
+          </label>
+          <button id="analyzeBtn">Analyze & Log</button>
+        </div>
+      </div>
+      <div class="row" style="margin-top:8px;">
+        <span class="muted">Date:</span>
+        <input type="date" id="dateInput" />
+        <span style="flex:1;"></span>
+        <button id="seedBtn" class="muted" style="background:none; color:var(--muted); border:1px dashed #2a376f;">Inject sample community data</button>
+      </div>
+      <div id="resultBox" style="margin-top:8px;"></div>
+    </section>
+
+    <section class="grid">
+      <div class="card">
+        <h2>Today's Mood Cloud (anonymous)</h2>
+        <p class="muted" style="margin-top:4px;">Click a mood to switch to its chat room</p>
+        <div id="cloud" style="display:flex; flex-wrap:wrap; gap:10px; margin-top:8px;"></div>
+      </div>
+      <div class="card">
+        <h2>Mood Match + Lightweight Chat</h2>
+        <p id="matchInfo" class="muted">You haven’t logged a mood yet. Use “Analyze & Log” above.</p>
+        <div class="row" style="margin:8px 0;">
+          <span class="muted">Room:</span>
+          <select id="roomSelect"></select>
+        </div>
+        <div id="messages" class="messages"></div>
+        <div class="row" style="margin-top:8px;">
+          <input id="chatInput" type="text" placeholder="Say something kind…" style="flex:1;" />
+          <button id="sendBtn">Send</button>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    // ===== Detection logic (v8.1 English) =====
+    const LABELS = ["happy","excited","calm","stressed","sad","angry","anxious","tired","lonely","grateful"];
+    const LABEL_EN = {
+      happy:"Happy", excited:"Excited", calm:"Calm/Relaxed", stressed:"Stressed",
+      sad:"Sad", angry:"Angry", anxious:"Anxious", tired:"Tired", lonely:"Lonely", grateful:"Grateful"
+    };
+
+    // Core positive words (word-boundary check)
+    const CORE_POS_WORDS = ["happy","glad","joy","joyful","delighted","content","pleased","grateful","thankful"];
+    // Positive food words (also treated as positive if standalone)
+    const CORE_FOOD_POS = ["delicious","tasty","yummy"];
+
+    // Expanded positive contexts (phrases)
+    const SOCIAL_POS = ["made a friend","made new friends","new friend","befriended","got invited","felt accepted","was welcomed","got recognized","got complimented"];
+    const FOOD_POS = ["ate something delicious","ate something tasty","great food","nice restaurant","hot pot","barbecue","bbq","milk tea","dessert","cake","ice cream"];
+    const LEISURE_POS = ["travel","trip","went out","went to the movies","watched a movie","binged a show","played games","gaming","singing","karaoke","worked out","gym","took a walk","went for a walk","sunbathe","sunbathed","listened to music","had tea","tea time"];
+    const CEREMONY_POS = ["birthday","holiday","party","celebration","got a gift","got gifts","anniversary","festival"];
+    const ACHIEVE_POS = ["finished a task","got it done","high score","was praised","won an award","promotion","promoted","raise","pay raise","passed interview","passed exam","landed the job","got the job"];
+
+    // Negative / stress contexts
+    const CONFLICT = ["fight","fought","argue","argued","argument","conflict","quarrel","bully","bullying","school violence","pua","workplace pua"];
+    const HEALTH = ["injured","hurt","bleeding","sick","ill","fever","hospital","surgery","headache","stomachache","infection"];
+    const LOSS = ["lost","stolen","gone","robbed","broke","broken","accident","car crash","crashed"];
+    const STUDY = ["homework","assignment","deadline","exam","paper","thesis","defense","couldn’t finish","couldn't finish","cant finish","can't finish","not enough time"];
+    const WORK = ["overtime","workload","burnout","criticized","suppressed","forced","controlled","too much work","can’t keep up","can't keep up"];
+    const REL = ["breakup","heartbroken","rejected","cold war","misunderstanding","ignored","isolated","no one replied","ghosted","social anxiety"];
+    const PET = ["pet is sick","dog is sick","cat is sick","puppy is sick","kitten is sick","pet died","my pet died","pet passed away"];
+    const FAMILY = ["dad","mom","parents","grandpa","grandma","kid","child","family","relative","is sick","in hospital","surgery","critical"];
+    const SOCIETY = ["war","earthquake","flood","pandemic","layoff","inflation","stock crash","economic crisis","future worries","worried about the future"];
+    const ANGRY = ["angry","furious","mad","outraged","rage","raging"];
+    const ANX = ["anxious","worried","nervous","uneasy","on edge","panicky","panic"];
+    const TIRED = ["tired","exhausted","sleepy","fatigued","burned out","powerless","drained"];
+
+    function escapeRegExp(s){ return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+
+    function normalize(raw){
+      const lower = raw.toLowerCase().replace(/[’]/g, "'");
+      const words = lower.replace(/[^a-z0-9' ]+/g, ' ');
+      return { lower, words };
+    }
+    function hasWord(words, w){
+      const re = new RegExp(`\\b${escapeRegExp(w)}\\b`, 'i');
+      return re.test(words);
+    }
+    function includesAny(t, arr){ return arr.some(w => t.includes(w)); }
+    function hasAnyWord(words, list){ return list.some(w => hasWord(words, w)); }
+
+    function analyze(text){
+      const raw = (text || "").trim();
+      const { lower: t, words } = normalize(raw);
+      let scores = {}; LABELS.forEach(l=>scores[l]=0.05);
+      if(!t) return scores;
+
+      // Positive word-level fallback: "i'm happy", "im happy", "i am happy", etc.
+      const posWordHit = hasAnyWord(words, CORE_POS_WORDS);
+      const posFoodWordHit = hasAnyWord(words, CORE_FOOD_POS);
+
+      // --- Strong negative first (cap positives) ---
+      let negHit = false;
+      if (includesAny(t, CONFLICT)) { scores.angry+=0.6; scores.stressed+=0.4; scores.happy=Math.min(scores.happy,0.1); negHit=true; }
+      if (includesAny(t, HEALTH))   { scores.sad+=0.5; scores.tired+=0.3; scores.happy=Math.min(scores.happy,0.15); negHit=true; }
+      if (includesAny(t, LOSS))     { scores.sad+=0.5; scores.anxious+=0.3; scores.happy=Math.min(scores.happy,0.15); negHit=true; }
+
+      // --- Everyday stressors ---
+      if (includesAny(t, STUDY))   { scores.stressed+=0.5; scores.anxious+=0.4; negHit=true; }
+      if (includesAny(t, WORK))    { scores.stressed+=0.5; scores.sad+=0.3; scores.angry+=0.3; negHit=true; }
+      if (includesAny(t, REL))     { scores.sad+=0.4; scores.lonely+=0.4; negHit=true; }
+      if (includesAny(t, PET))     { scores.sad+=0.5; scores.anxious+=0.3; negHit=true; }
+      if (includesAny(t, FAMILY))  { scores.sad+=0.5; scores.anxious+=0.4; scores.stressed+=0.3; negHit=true; }
+      if (includesAny(t, SOCIETY)) { scores.anxious+=0.5; scores.stressed+=0.4; scores.sad+=0.3; negHit=true; }
+
+      // --- Generic emotion cues ---
+      if (includesAny(t, ANGRY)) { scores.angry+=0.6; scores.happy=Math.min(scores.happy,0.1); negHit=true; }
+      if (includesAny(t, ANX))   { scores.anxious+=0.5; negHit=true; }
+      if (includesAny(t, TIRED)) { scores.tired+=0.5; negHit=true; }
+
+      // --- Positive contexts (phrases) ---
+      const posContexts = [];
+      if (includesAny(t, SOCIAL_POS))   { scores.happy+=0.55; scores.grateful+=0.3; scores.excited+=0.25; posContexts.push("social"); }
+      if (includesAny(t, FOOD_POS))     { scores.happy+=0.55; scores.grateful+=0.35; posContexts.push("food"); }
+      if (includesAny(t, LEISURE_POS))  { scores.happy+=0.45; scores.excited+=0.3; scores.calm+=0.25; posContexts.push("leisure"); }
+      if (includesAny(t, CEREMONY_POS)) { scores.happy+=0.55; scores.excited+=0.35; scores.grateful+=0.3; posContexts.push("ceremony"); }
+      if (includesAny(t, ACHIEVE_POS))  { scores.happy+=0.55; scores.excited+=0.35; scores.grateful+=0.3; posContexts.push("achievement"); }
+
+      // --- Positive word hits (fallback if no negatives overshadow) ---
+      if ((posWordHit || posFoodWordHit) && !negHit) {
+        scores.happy = Math.max(scores.happy, posFoodWordHit ? 0.7 : 0.6);
+        scores.grateful = Math.max(scores.grateful, posFoodWordHit ? 0.4 : scores.grateful);
+      }
+
+      // If positive contexts hit and no negatives, ensure happy highlighted
+      if (posContexts.length > 0 && !negHit) {
+        scores.happy = Math.max(scores.happy, 0.6);
+      }
+
+      return scores;
+    }
+
+    function pickTop(scores){ return Object.entries(scores).sort((a,b)=>b[1]-a[1]).slice(0,3); }
+    function intensityFrom(scores){ const m = Math.max(...Object.values(scores)); return Math.round(m*100); }
+
+    // ===== Mood Cloud + Local Chat (offline) =====
+    function todayISO(){ return new Date().toISOString().slice(0,10); }
+    function getUID(){ try{ let v=localStorage.getItem("mmj_uid"); if(!v){ v=crypto.randomUUID(); localStorage.setItem("mmj_uid", v);} return v; }catch{ return Math.random().toString(36).slice(2); } }
+    function loadJSON(key, fb){ try{ const v=localStorage.getItem(key); return v?JSON.parse(v):fb; }catch{ return fb; } }
+    function saveJSON(key, v){ try{ localStorage.setItem(key, JSON.stringify(v)); }catch{} }
+    function maskUID(uid){ if(!uid) return "anon"; return uid.length>8 ? uid.slice(0,4)+"…"+uid.slice(-4) : uid; }
+
+    let state = { date: todayISO(), uid: getUID(), primary: null, room: "calm" };
+
+    const el = {
+      inputText: document.getElementById("inputText"),
+      analyzeBtn: document.getElementById("analyzeBtn"),
+      resultBox: document.getElementById("resultBox"),
+      dateInput: document.getElementById("dateInput"),
+      seedBtn: document.getElementById("seedBtn"),
+      cloud: document.getElementById("cloud"),
+      matchInfo: document.getElementById("matchInfo"),
+      roomSelect: document.getElementById("roomSelect"),
+      messages: document.getElementById("messages"),
+      chatInput: document.getElementById("chatInput"),
+      sendBtn: document.getElementById("sendBtn"),
+    };
+
+    function entriesKey(){ return `mmj_entries_${state.date}`; }
+    function msgsKey(l){ return `mmj_msgs_${state.date}_${l}`; }
+    function getEntries(){ return loadJSON(entriesKey(), []); }
+
+    function renderResult(scores){
+      const top = pickTop(scores);
+      const intensity = intensityFrom(scores);
+      const pills = top.map(([l,s])=>`<span class="pill">${LABEL_EN[l]} ${Math.round(s*100)/100}</span>`).join(" ");
+      el.resultBox.innerHTML = `Intensity: <span class="pill">${intensity}/100</span> ${pills}`;
+      state.primary = top[0]?.[0] || "calm";
+      state.room = state.primary;
+      el.roomSelect.value = state.room;
+    }
+
+    function refreshCloud(){
+      const entries = getEntries();
+      const counts = {}; LABELS.forEach(l=>counts[l]=0);
+      entries.forEach(e => counts[e.label] = (counts[e.label]||0)+1);
+      el.cloud.innerHTML = "";
+      const items = Object.entries(counts).filter(([_,c])=>c>0).sort((a,b)=>b[1]-a[1]);
+      if(items.length===0){
+        const span=document.createElement("span"); span.className="muted"; span.textContent="No mood logs today yet."; el.cloud.appendChild(span);
+      }else{
+        items.forEach(([label,count])=>{
+          const chip=document.createElement("span"); chip.className="chip"; chip.textContent=(LABEL_EN[label]||label)+" × "+count;
+          chip.onclick=()=>{ state.room=label; el.roomSelect.value=label; loadMessages(); updateMatchInfo(); };
+          el.cloud.appendChild(chip);
+        });
+      }
+    }
+
+    function updateMatchInfo(){
+      const entries = getEntries();
+      const primary = state.primary || state.room;
+      const count = entries.filter(e => e.label === primary).length;
+      if (!state.primary) el.matchInfo.textContent = "You haven’t logged a mood yet. Use “Analyze & Log”.";
+      else el.matchInfo.textContent = `Your primary mood today: “${LABEL_EN[primary] || primary}”. People with the same mood now: ${count}.`;
+    }
+
+    function loadMessages(){
+      const arr = loadJSON(msgsKey(state.room), []);
+      el.messages.innerHTML = "";
+      if (arr.length === 0){
+        const div = document.createElement("div"); div.className="muted"; div.textContent = "No messages yet — say hi! 😊";
+        el.messages.appendChild(div); return;
+      }
+      arr.forEach(m=>{
+        const d=document.createElement("div"); d.className="msg";
+        const meta=document.createElement("div"); meta.className="meta"; meta.textContent=`${maskUID(m.uid)} · ${new Date(m.ts).toLocaleTimeString()}`;
+        const txt=document.createElement("div"); txt.textContent=m.text;
+        d.appendChild(meta); d.appendChild(txt); el.messages.appendChild(d);
+      });
+      el.messages.scrollTop = el.messages.scrollHeight;
+    }
+
+    function appendMessage(text){
+      const key = msgsKey(state.room);
+      const arr = loadJSON(key, []);
+      arr.push({ uid: state.uid, text, ts: Date.now() });
+      saveJSON(key, arr);
+      loadMessages();
+    }
+
+    function addEntry(text, primary, scores){
+      const entries = getEntries();
+      entries.push({ uid: state.uid, text, label: primary, scores, ts: Date.now() });
+      saveJSON(entriesKey(), entries);
+    }
+
+    // Initialize date & room options
+    el.dateInput.value = state.date;
+    LABELS.forEach(l=>{ const opt=document.createElement("option"); opt.value=l; opt.textContent=LABEL_EN[l]||l; el.roomSelect.appendChild(opt); });
+
+    // Event bindings
+    el.analyzeBtn.onclick = () => {
+      const t = el.inputText.value.trim();
+      if(!t){ el.resultBox.innerHTML='<span class="muted">Type something first.</span>'; return; }
+      const scores = analyze(t);
+      renderResult(scores);
+      addEntry(t, state.primary, scores);
+      el.inputText.value = "";
+      refreshCloud(); updateMatchInfo(); loadMessages();
+    };
+
+    el.roomSelect.onchange = () => { state.room = el.roomSelect.value; loadMessages(); updateMatchInfo(); };
+    el.sendBtn.onclick = () => { const t = el.chatInput.value.trim(); if(!t) return; appendMessage(t); el.chatInput.value=""; };
+    el.dateInput.onchange = () => { state.date = el.dateInput.value || todayISO(); state.primary=null; refreshCloud(); updateMatchInfo(); loadMessages(); };
+
+    el.seedBtn.onclick = () => {
+      const now = Date.now();
+      const samples = [
+        ["happy", ["I'm happy — made a friend!","Ate something delicious — feels great!","Watched a great movie.","Got praised for finishing a task!"]],
+        ["angry", ["We argued today; I’m mad.","Got bullied at school — furious.","Workplace PUA made me rage."]],
+        ["stressed", ["Homework piling up — deadline pressure.","Projects stacked; can’t keep up."]],
+        ["anxious", ["My pet is sick; I’m worried.","Family member in hospital; uneasy.","War news makes me anxious."]],
+        ["sad", ["Lost my phone — I’m sad.","Grandpa is in hospital; really bummed."]],
+        ["tired", ["Pulled an all-nighter; totally drained.","Overtime got me exhausted."]],
+        ["calm", ["Walk + meditation helped me stay calm.","Slow tea time."]],
+        ["lonely", ["Ignored by classmates; feeling lonely.","No one replied; I feel alone."]],
+        ["grateful", ["A friend treated me — grateful.","Received a gift — heart warmed."]],
+      ];
+      let entries = getEntries();
+      samples.forEach(([label, arr]) => {
+        arr.forEach((txt, i) => {
+          entries.push({ uid: `${label}_${i}`, text: txt, label, ts: now - Math.floor(Math.random()*3600000) });
+          const key = msgsKey(label);
+          const msgs = loadJSON(key, []);
+          msgs.push({ uid: `${label}_${i}`, text: txt, ts: now - Math.floor(Math.random()*3600000) });
+          saveJSON(key, msgs);
+        });
+      });
+      saveJSON(entriesKey(), entries);
+      refreshCloud(); loadMessages(); updateMatchInfo();
+      el.seedBtn.disabled = true; el.seedBtn.textContent = "Sample data injected";
+    };
+
+    // First paint
+    refreshCloud(); updateMatchInfo(); loadMessages();
+  </script>
+</body>
+</html>
